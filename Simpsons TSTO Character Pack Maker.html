@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Simpsons TSTO Character Pack Maker</title>
+<meta name="claude:search" content="A tool for building Simpsons Tapped Out style character set cards. Add character images, select and reorder them, edit the top title and bottom text, and download the result as a PNG.">
+<style>
+:root{color-scheme:dark;--bg:#0b130a;--text:#eee;--muted:#8a9a88}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:"Helvetica Neue",Helvetica,Arial,sans-serif;padding:env(safe-area-inset-top,0px) 16px env(safe-area-inset-bottom,0px);min-height:100%}
+h1{font-size:18px;margin:16px 0 12px;font-weight:700}
+.fields{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.fields label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+button,.filebtn{background:#23321f;color:var(--text);border:1px solid #3a5234;border-radius:8px;padding:8px 12px;font:inherit;font-size:14px;cursor:pointer}
+button:hover,.filebtn:hover{background:#2e4029}
+button:disabled{opacity:.4;cursor:default}
+button.primary{background:#2d6cdf;border-color:#3d7cf0}
+button.primary:hover{background:#3a7cf0}
+button.danger{border-color:#7a3434}
+input[type=text]{background:#0f170e;color:var(--text);border:1px solid #3a5234;border-radius:8px;padding:8px 10px;font:inherit;font-size:14px;min-width:220px}
+.filebtn input{display:none}
+#stage{border-radius:6px;overflow:hidden;transition:outline-color .15s}
+#stage.drop{outline:2px dashed #4da3ff;outline-offset:-2px}
+canvas{display:block;width:100%;height:auto;cursor:pointer;user-select:none}
+.info{color:var(--muted);font-size:13px;margin:10px 0;line-height:1.5}
+.status{color:var(--muted);font-size:13px;margin-left:auto}
+.scale{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted)}
+.scale input{width:140px}
+.count{color:var(--muted);font-size:13px}
+</style>
+</head>
+<body>
+<h1>Simpsons TSTO Character Pack Maker</h1>
+
+<div class="fields">
+  <label>Top title
+    <input type="text" id="title" value="Flanders Family" maxlength="60">
+  </label>
+  <label>Bottom text
+    <input type="text" id="bottom" value="Set Complete" maxlength="60">
+  </label>
+</div>
+
+<div class="toolbar">
+  <label class="filebtn">Add characters…
+    <input type="file" id="file" accept="image/*" multiple>
+  </label>
+  <button id="all">Select all</button>
+  <button id="clear">Clear selection</button>
+  <button id="left">◀ Move left</button>
+  <button id="right">Move right ▶</button>
+  <label class="scale">Scale <input type="range" id="scale" min="25" max="200" step="5" value="100"> <span id="scaleVal">100%</span></label>
+  <button id="copy">Copy</button>
+  <button id="paste">Paste</button>
+  <button id="remove" class="danger">Remove selected</button>
+  <button id="download" class="primary">Download PNG</button>
+  <span class="status" id="status"></span>
+</div>
+
+<div id="stage">
+  <canvas id="c"></canvas>
+</div>
+
+<p class="info">
+  Click characters to select or deselect them. Shift-click selects a range. Ctrl/⌘+A selects all. Ctrl/⌘+C copies the selected characters and Ctrl/⌘+V pastes images, including ones copied from other apps. Delete removes the selected characters. You can also drag image files onto the preview to add them. Click empty space to clear the selection.
+</p>
+<div class="count" id="count"></div>
+
+<script>
+const W = 1500;
+let H = 678;
+const FONT = '"Helvetica Neue", Helvetica, Arial, sans-serif';
+const SLOT_L = 40, SLOT_R = 1460, CHAR_TOP = 170, MAX_H = 600;
+let BASE_Y = 510, lineY1 = 554, lineY2 = 661, textY = 608;
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+canvas.width = W;
+canvas.height = H;
+
+const titleIn = document.getElementById('title');
+const bottomIn = document.getElementById('bottom');
+const fileIn = document.getElementById('file');
+const statusEl = document.getElementById('status');
+const countEl = document.getElementById('count');
+const stage = document.getElementById('stage');
+const btnAll = document.getElementById('all');
+const btnClear = document.getElementById('clear');
+const btnLeft = document.getElementById('left');
+const btnRight = document.getElementById('right');
+const btnRemove = document.getElementById('remove');
+const btnDownload = document.getElementById('download');
+const btnCopy = document.getElementById('copy');
+const btnPaste = document.getElementById('paste');
+const scaleIn = document.getElementById('scale');
+const scaleVal = document.getElementById('scaleVal');
+
+let items = [];      // { img, sel }
+let rects = [];      // layout rectangles in canvas pixels
+let lastClicked = -1;
+
+// ---------- drawing ----------
+
+function drawText(text, y, maxW, size) {
+  let s = size;
+  ctx.font = `700 ${s}px ${FONT}`;
+  while (s > 20 && ctx.measureText(text).width > maxW) {
+    s -= 2;
+    ctx.font = `700 ${s}px ${FONT}`;
+  }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(text, W / 2, y);
+}
+
+function layout() {
+  rects = [];
+  const n = items.length;
+  if (!n) {
+    BASE_Y = 510; lineY1 = 554; lineY2 = 661; textY = 608; H = 678;
+    return;
+  }
+  const slotW = (SLOT_R - SLOT_L) / n;
+  let maxW = 0, maxH = 0;
+  for (const it of items) {
+    maxW = Math.max(maxW, it.img.naturalWidth);
+    maxH = Math.max(maxH, it.img.naturalHeight);
+  }
+  // one shared scale keeps the characters' relative sizes intact
+  // characters keep their full length; the card grows taller to fit them
+  const s = Math.min(MAX_H / maxH, (slotW * 0.92) / maxW);
+  const charH = Math.max(...items.map(it => it.img.naturalHeight * s * it.scale));
+  BASE_Y = CHAR_TOP + charH;
+  lineY1 = BASE_Y + 44;
+  lineY2 = lineY1 + 107;
+  textY = (lineY1 + lineY2) / 2 + 2;
+  H = Math.ceil(lineY2 + 16);
+  items.forEach((it, i) => {
+    const w = it.img.naturalWidth * s * it.scale;
+    const h = it.img.naturalHeight * s * it.scale;
+    rects.push({
+      x: SLOT_L + slotW * i + (slotW - w) / 2,
+      y: BASE_Y - h,
+      w, h
+    });
+  });
+}
+
+function draw(showSelection) {
+  ctx.fillStyle = '#0a120a';
+  ctx.fillRect(0, 0, W, H);
+
+  // back arrow
+  ctx.fillStyle = '#9d9d9d';
+  ctx.beginPath();
+  ctx.moveTo(14, 30);
+  ctx.lineTo(36, 12);
+  ctx.lineTo(36, 22);
+  ctx.lineTo(60, 22);
+  ctx.lineTo(60, 38);
+  ctx.lineTo(36, 38);
+  ctx.lineTo(36, 48);
+  ctx.closePath();
+  ctx.fill();
+
+  // top title
+  drawText(titleIn.value, 38, W - 260, 52);
+
+  // divider lines
+  ctx.fillStyle = '#8f8f8f';
+  ctx.fillRect(0, lineY1, W, 2);
+  ctx.fillRect(0, lineY2, W, 2);
+
+  // characters
+  items.forEach((it, i) => {
+    const r = rects[i];
+    if (!r) return;
+    ctx.drawImage(it.img, r.x, r.y, r.w, r.h);
+    if (showSelection && it.sel) {
+      ctx.fillStyle = 'rgba(77,163,255,0.22)';
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+      ctx.strokeStyle = '#4da3ff';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(r.x - 4, r.y - 4, r.w + 8, r.h + 8);
+    }
+  });
+
+  // bottom text
+  drawText(bottomIn.value, textY, W - 200, 52);
+}
+
+function render() {
+  layout();
+  canvas.height = H;
+  draw(true);
+  const sel = items.filter(it => it.sel).length;
+  countEl.textContent = `${items.length} character${items.length === 1 ? '' : 's'} · ${sel} selected`;
+  btnAll.disabled = !items.length;
+  btnClear.disabled = !sel;
+  btnLeft.disabled = !sel;
+  btnRight.disabled = !sel;
+  btnRemove.disabled = !sel;
+  btnCopy.disabled = !sel;
+  const first = items.find(it => it.sel);
+  const pct = first ? Math.round(first.scale * 100) : 100;
+  scaleIn.disabled = !sel;
+  scaleIn.value = pct;
+  scaleVal.textContent = pct + '%';
+}
+
+// ---------- editing ----------
+
+function setStatus(msg) {
+  statusEl.textContent = msg;
+}
+
+async function addFiles(files) {
+  const list = [...files].filter(f => f.type.startsWith('image/'));
+  if (!list.length) return;
+  setStatus('Loading…');
+  for (const f of list) {
+    const url = URL.createObjectURL(f);
+    const img = new Image();
+    await new Promise(res => {
+      img.onload = res;
+      img.onerror = res;
+      img.src = url;
+    });
+    if (img.naturalWidth) items.push({ img, scale: 1, sel: false });
+  }
+  setStatus('');
+  render();
+}
+
+function removeSelected() {
+  items = items.filter(it => !it.sel);
+  lastClicked = -1;
+  render();
+}
+
+function moveSelected(dir) {
+  if (dir < 0) {
+    for (let i = 1; i < items.length; i++) {
+      if (items[i].sel && !items[i - 1].sel) [items[i - 1], items[i]] = [items[i], items[i - 1]];
+    }
+  } else {
+    for (let i = items.length - 2; i >= 0; i--) {
+      if (items[i].sel && !items[i + 1].sel) [items[i], items[i + 1]] = [items[i + 1], items[i]];
+    }
+  }
+  render();
+}
+
+function selectAll(value) {
+  items.forEach(it => it.sel = value);
+  render();
+}
+
+// ---------- copy & paste ----------
+
+let clipboardImgs = [];   // in-page clipboard, used when the system clipboard is unavailable
+let copiedSize = -1;      // byte size of the image last copied to the system clipboard
+let flashTimer = null;
+
+function flash(msg) {
+  setStatus(msg);
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => setStatus(''), 2500);
+}
+
+function plural(n) {
+  return `${n} character${n === 1 ? '' : 's'}`;
+}
+
+function selectedIndexes() {
+  const out = [];
+  items.forEach((it, i) => { if (it.sel) out.push(i); });
+  return out;
+}
+
+function loadImage(blob) {
+  return new Promise(res => {
+    const img = new Image();
+    img.onload = () => res(img.naturalWidth ? img : null);
+    img.onerror = () => res(null);
+    img.src = URL.createObjectURL(blob);
+  });
+}
+
+// insert after the last selected character (or at the end) and select the new ones
+function insertImages(imgs) {
+  if (!imgs.length) return;
+  const sel = selectedIndexes();
+  const at = sel.length ? sel[sel.length - 1] + 1 : items.length;
+  items.forEach(it => it.sel = false);
+  items.splice(at, 0, ...imgs.map(x => (x.img ? { img: x.img, scale: x.scale, sel: true } : { img: x, scale: 1, sel: true })));
+  lastClicked = at;
+  render();
+}
+
+// lay the chosen characters side by side at their natural size
+function buildCopyCanvas(indexes) {
+  const gap = 24;
+  const parts = indexes.map(i => {
+    const it = items[i];
+    return { w: it.img.naturalWidth * it.scale, h: it.img.naturalHeight * it.scale, img: it.img };
+  });
+  const totalW = parts.reduce((a, p) => a + p.w, 0) + gap * (parts.length - 1);
+  const maxH = Math.max(...parts.map(p => p.h));
+  const c = document.createElement('canvas');
+  c.width = Math.ceil(totalW);
+  c.height = Math.ceil(maxH);
+  const g = c.getContext('2d');
+  let x = 0;
+  for (const p of parts) {
+    g.drawImage(p.img, x, maxH - p.h, p.w, p.h);
+    x += p.w + gap;
+  }
+  return c;
+}
+
+async function copySelected() {
+  const idx = selectedIndexes();
+  if (!idx.length) return flash('Select characters to copy first.');
+  clipboardImgs = idx.map(i => ({ img: items[i].img, scale: items[i].scale }));
+  let onSystem = false;
+  try {
+    const blob = await new Promise(res => buildCopyCanvas(idx).toBlob(res, 'image/png'));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    copiedSize = blob.size;
+    onSystem = true;
+  } catch (err) {
+    copiedSize = -1;
+  }
+  flash(onSystem
+    ? `Copied ${plural(idx.length)}.`
+    : `Copied ${plural(idx.length)} within this page (system clipboard unavailable).`);
+}
+
+// if the image is the one we copied, restore the separate characters instead of one merged picture
+async function pasteBlobs(blobs) {
+  if (clipboardImgs.length && blobs.length === 1 && blobs[0].size === copiedSize) {
+    insertImages(clipboardImgs);
+    return flash(`Pasted ${plural(clipboardImgs.length)}.`);
+  }
+  const imgs = (await Promise.all(blobs.map(loadImage))).filter(Boolean);
+  if (!imgs.length) return flash('No image found to paste.');
+  insertImages(imgs);
+  flash(`Pasted ${plural(imgs.length)}.`);
+}
+
+async function pasteButton() {
+  let blobs = [];
+  try {
+    for (const entry of await navigator.clipboard.read()) {
+      const type = entry.types.find(t => t.startsWith('image/'));
+      if (type) blobs.push(await entry.getType(type));
+    }
+  } catch (err) {
+    blobs = [];
+  }
+  if (blobs.length) return pasteBlobs(blobs);
+  if (clipboardImgs.length) {
+    insertImages(clipboardImgs);
+    return flash(`Pasted ${plural(clipboardImgs.length)} from this page.`);
+  }
+  flash('Nothing to paste. Copy an image first.');
+}
+
+document.addEventListener('paste', e => {
+  if (e.target.tagName === 'INPUT') return;
+  const cd = e.clipboardData;
+  if (!cd) return;
+  const files = [...cd.files].filter(f => f.type.startsWith('image/'));
+  if (files.length) {
+    e.preventDefault();
+    pasteBlobs(files);
+  } else if (!cd.types.includes('text/plain') && clipboardImgs.length) {
+    e.preventDefault();
+    insertImages(clipboardImgs);
+    flash(`Pasted ${plural(clipboardImgs.length)} from this page.`);
+  }
+});
+
+btnCopy.addEventListener('click', copySelected);
+btnPaste.addEventListener('click', pasteButton);
+scaleIn.addEventListener('input', () => {
+  const v = Number(scaleIn.value) / 100;
+  items.forEach(it => { if (it.sel) it.scale = v; });
+  render();
+});
+
+// ---------- pointer input ----------
+
+canvas.addEventListener('click', e => {
+  const b = canvas.getBoundingClientRect();
+  const x = (e.clientX - b.left) * W / b.width;
+  const y = (e.clientY - b.top) * H / b.height;
+
+  let hit = -1;
+  for (let i = rects.length - 1; i >= 0; i--) {
+    const r = rects[i];
+    if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) { hit = i; break; }
+  }
+
+  if (hit < 0) {
+    items.forEach(it => it.sel = false);
+  } else if (e.shiftKey && lastClicked >= 0) {
+    const a = Math.min(lastClicked, hit), z = Math.max(lastClicked, hit);
+    for (let k = a; k <= z; k++) items[k].sel = true;
+  } else {
+    items[hit].sel = !items[hit].sel;
+    lastClicked = hit;
+  }
+  render();
+});
+
+// drag and drop files onto the preview
+stage.addEventListener('dragover', e => {
+  e.preventDefault();
+  stage.classList.add('drop');
+});
+stage.addEventListener('dragleave', () => stage.classList.remove('drop'));
+stage.addEventListener('drop', e => {
+  e.preventDefault();
+  stage.classList.remove('drop');
+  addFiles(e.dataTransfer.files);
+});
+
+// keyboard shortcuts (ignored while typing in a text field)
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && items.some(it => it.sel)) {
+    e.preventDefault();
+    copySelected();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+    e.preventDefault();
+    selectAll(true);
+  } else if (e.key === 'Delete' || e.key === 'Backspace') {
+    if (items.some(it => it.sel)) { e.preventDefault(); removeSelected(); }
+  } else if (e.key === 'Escape') {
+    selectAll(false);
+  }
+});
+
+// ---------- buttons ----------
+
+fileIn.addEventListener('change', async () => {
+  await addFiles(fileIn.files);
+  fileIn.value = '';
+});
+btnAll.addEventListener('click', () => selectAll(true));
+btnClear.addEventListener('click', () => selectAll(false));
+btnLeft.addEventListener('click', () => moveSelected(-1));
+btnRight.addEventListener('click', () => moveSelected(1));
+btnRemove.addEventListener('click', removeSelected);
+titleIn.addEventListener('input', render);
+bottomIn.addEventListener('input', render);
+
+// ---------- download ----------
+
+function getDownloads() {
+  if (window.claude && typeof window.claude.use === 'function') {
+    return window.claude.use('downloads').catch(() => null);
+  }
+  return Promise.resolve(null);
+}
+
+btnDownload.addEventListener('click', async () => {
+  setStatus('Preparing…');
+  draw(false);
+  const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+  render();
+
+  const base = (titleIn.value || 'character-pack').replace(/[^\w\- ]+/g, '').trim() || 'character-pack';
+  const filename = base + '.png';
+
+  const ns = await getDownloads();
+  if (!ns) {
+    setStatus('Download is not available in this view.');
+    return;
+  }
+  try {
+    await ns.save({ filename, data: blob });
+    setStatus('Saved ' + filename);
+  } catch (err) {
+    setStatus(err && err.code === 'declined' ? 'Download cancelled.' : 'Download unavailable.');
+  }
+});
+
+// ---------- start ----------
+
+render();
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(render);
+</script>
+</body>
+</html>
